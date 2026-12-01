@@ -38,7 +38,7 @@ jobs:
           docker run -d --name postgresql -e POSTGRES_PASSWORD=postgres postgres:alpine
           timeout 60 bash -c 'until docker exec postgresql pg_isready -h 127.0.0.1; do sleep 2; done'
           docker build -t accounts .
-          rec kube-images "docker images accounts"
+          rec kube-images 'docker images accounts --format "table {{.Repository}}	{{.Tag}}	{{.ID}}	{{.CreatedSince}}	{{.Size}}"'
           docker run -d --name accounts -p 8080:8080 --link postgresql \
             -e DATABASE_URI=postgresql://postgres:postgres@postgresql:5432/postgres accounts
           curl -sSf --retry 30 --retry-delay 2 --retry-all-errors -o /dev/null \
