@@ -175,3 +175,8 @@ class TestAccount(unittest.TestCase):
         """It should not Deserialize an account with a TypeError"""
         account = Account()
         self.assertRaises(DataValidationError, account.deserialize, [])
+
+    def test_repr(self):
+        """It should represent an Account by its name and id"""
+        account = Account(name="Test", id=1)
+        self.assertEqual(repr(account), "<Account Test id=[1]>")
