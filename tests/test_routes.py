@@ -130,6 +130,16 @@ class TestAccountService(TestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.get_json(), account.serialize())
 
+    def test_list_accounts(self):
+        """It should List all Accounts"""
+        response = self.client.get(BASE_URL)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.get_json(), [])
+        self._create_accounts(3)
+        response = self.client.get(BASE_URL)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.get_json()), 3)
+
     def test_account_not_found(self):
         """It should not Read an Account that does not exist"""
         response = self.client.get(f"{BASE_URL}/0")
