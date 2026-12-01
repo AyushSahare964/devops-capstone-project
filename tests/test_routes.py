@@ -7,6 +7,7 @@ Test cases can be run with the following:
 """
 import os
 import logging
+from datetime import date
 from unittest import TestCase
 from tests.factories import AccountFactory
 from service.common import status  # HTTP Status Codes
@@ -153,6 +154,30 @@ class TestAccountService(TestCase):
         """It should not Update an Account that does not exist"""
         response = self.client.put(f"{BASE_URL}/0", json=AccountFactory().serialize())
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_delete_account(self):
+        """It should Delete an Account"""
+        account = self._create_accounts(1)[0]
+        url = f"{BASE_URL}/{account.id}"
+        response = self.client.delete(url)
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(self.client.get(url).status_code, status.HTTP_404_NOT_FOUND)
+        # deleting a missing account is not an error
+        response = self.client.delete(url)
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_method_not_allowed(self):
+        """It should not allow an unsupported HTTP method"""
+        response = self.client.delete(BASE_URL)
+        self.assertEqual(response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+
+    def test_create_without_date_joined(self):
+        """It should default date_joined to today"""
+        data = AccountFactory().serialize()
+        del data["date_joined"]
+        response = self.client.post(BASE_URL, json=data)
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.get_json()["date_joined"], date.today().isoformat())
 
     def test_account_not_found(self):
         """It should not Read an Account that does not exist"""
