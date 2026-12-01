@@ -2,6 +2,7 @@
 
 A Python Flask microservice that manages customer accounts for an e-commerce website. It provides a REST API to create, read, update, delete and list accounts, and is the DevOps capstone project covering agile planning, test-driven development, CI/CD, security, Docker and Kubernetes.
 
+[![Build Status](https://github.com/AyushSahare964/devops-capstone-project/actions/workflows/ci-build.yaml/badge.svg)](https://github.com/AyushSahare964/devops-capstone-project/actions/workflows/ci-build.yaml)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Python 3.9](https://img.shields.io/badge/Python-3.9-green.svg)](https://shields.io/)
 
