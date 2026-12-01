@@ -1,0 +1,139 @@
+# Manual run: builds the image, deploys it to a temporary kind (Kubernetes) cluster
+# and runs the Tekton pipeline there. This is not the OpenShift course lab.
+name: Cluster run (kind)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TEKTON_VERSION: v1.18.0
+  TKN_VERSION: 0.45.2
+  CATALOG: https://raw.githubusercontent.com/tektoncd/catalog/main/task
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  cluster:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up output recording
+        run: |
+          mkdir out
+          cat > rec.sh <<'EOF'
+          rec() { { echo "\$ $2"; eval "$2"; } 2>&1 | tee "out/$1"; }
+          EOF
+
+      - name: Docker build and run
+        run: |
+          set -eo pipefail
+          . ./rec.sh
+          docker run -d --name postgresql -e POSTGRES_PASSWORD=postgres postgres:alpine
+          timeout 60 bash -c 'until docker exec postgresql pg_isready -h 127.0.0.1; do sleep 2; done'
+          docker build -t accounts .
+          rec kube-images "docker images accounts"
+          docker run -d --name accounts -p 8080:8080 --link postgresql \
+            -e DATABASE_URI=postgresql://postgres:postgres@postgresql:5432/postgres accounts
+          curl -sSf --retry 30 --retry-delay 2 --retry-all-errors -o /dev/null \
+            -H "X-Forwarded-Proto: https" http://localhost:8080/
+          rec kube-app-output 'curl -s -H "X-Forwarded-Proto: https" http://localhost:8080/'
+
+      - name: Create Kubernetes cluster and registry
+        run: |
+          set -eo pipefail
+          docker run -d --name kind-registry -p 127.0.0.1:5001:5000 registry:2
+          kind create cluster
+          docker network connect kind kind-registry
+          IP=$(docker inspect -f '{{.NetworkSettings.Networks.kind.IPAddress}}' kind-registry)
+          for node in $(kind get nodes); do
+            docker exec "$node" mkdir -p "/etc/containerd/certs.d/$IP:5000"
+            echo "[host.\"http://$IP:5000\"]" | docker exec -i "$node" cp /dev/stdin "/etc/containerd/certs.d/$IP:5000/hosts.toml"
+          done
+          echo "REGISTRY=$IP:5000" >> "$GITHUB_ENV"
+          docker tag accounts localhost:5001/accounts:1
+          docker push localhost:5001/accounts:1
+
+      - name: Deploy PostgreSQL
+        run: |
+          set -eo pipefail
+          kubectl create secret generic postgresql --from-literal=database-name=postgres \
+            --from-literal=database-user=postgres --from-literal=database-password=postgres
+          kubectl create deployment postgresql --image=postgres:alpine
+          kubectl set env deployment/postgresql POSTGRES_PASSWORD=postgres
+          kubectl expose deployment postgresql --port=5432
+          kubectl rollout status deployment/postgresql --timeout=180s
+          timeout 90 bash -c 'until kubectl exec deployment/postgresql -- pg_isready -h 127.0.0.1; do sleep 2; done'
+
+      - name: Deploy the service to Kubernetes
+        run: |
+          set -eo pipefail
+          . ./rec.sh
+          sed "s|IMAGE_NAME_HERE|$REGISTRY/accounts:1|" deploy/deployment.yaml | kubectl apply -f -
+          kubectl apply -f deploy/service.yaml
+          kubectl rollout status deployment/accounts --timeout=180s
+          rec kube-deploy-accounts "kubectl get all -l app=accounts"
+
+      - name: Install Tekton
+        run: |
+          set -eo pipefail
+          kubectl apply -f "https://github.com/tektoncd/pipeline/releases/download/$TEKTON_VERSION/release.yaml"
+          kubectl wait --for=condition=available deployment --all -n tekton-pipelines --timeout=300s
+          curl -sSfL "https://github.com/tektoncd/cli/releases/download/v$TKN_VERSION/tkn_${TKN_VERSION}_Linux_x86_64.tar.gz" \
+            | sudo tar xz -C /usr/local/bin tkn
+          # The Tekton namespace has restricted pod security; the build task runs privileged in default
+          kubectl create serviceaccount pipeline
+          kubectl create rolebinding pipeline-admin --clusterrole=admin --serviceaccount=default:pipeline
+
+      - name: Install pipeline tasks
+        run: |
+          set -eo pipefail
+          sleep 15  # let the Tekton admission webhook start serving
+          kubectl apply -f $CATALOG/git-clone/0.9/git-clone.yaml
+          kubectl apply -f $CATALOG/flake8/0.1/flake8.yaml
+          kubectl apply -f $CATALOG/openshift-client/0.2/openshift-client.yaml
+          # Plain registry without TLS, and the vfs driver for nested containers
+          curl -sSfL $CATALOG/buildah/0.4/buildah.yaml \
+            | yq '(.spec.params[] | select(.name == "TLSVERIFY") | .default) = "false" |
+                  (.spec.params[] | select(.name == "STORAGE_DRIVER") | .default) = "vfs"' \
+            | kubectl apply -f -
+          kubectl apply -f tekton/tasks.yaml
+          # Same pipeline as the lab; plain Kubernetes has no ClusterTasks
+          sed '/kind: ClusterTask/d' tekton/pipeline.yaml | kubectl apply -f -
+          # The lab storage class does not exist here
+          yq 'del(.spec.storageClassName) | .spec.accessModes = ["ReadWriteOnce"]' tekton/pvc.yaml | kubectl apply -f -
+
+      - name: Run the CD pipeline
+        run: |
+          set -eo pipefail
+          tkn pipeline start cd-pipeline \
+            -p repo-url="https://github.com/$GITHUB_REPOSITORY.git" \
+            -p branch=main \
+            -p build-image="$REGISTRY/accounts:latest" \
+            -w name=pipeline-workspace,claimName=pipelinerun-pvc \
+            -s pipeline --showlog
+          kubectl wait --for=condition=Succeeded pipelinerun --all --timeout=600s
+          tkn pipelinerun logs --last > out/pipelinerun.txt
+          tkn pipelinerun describe --last | tee out/pipelinerun-describe.txt
+          kubectl rollout status deployment/accounts --timeout=180s
+
+      - name: Show cluster state on failure
+        if: failure()
+        run: |
+          docker logs accounts || true
+          kubectl get pods,pipelinerun,taskrun -A || true
+          kubectl get events --sort-by=.lastTimestamp | tail -30 || true
+          tkn pipelinerun logs --last || true
+
+      - name: Upload outputs
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: cluster-outputs
+          path: out/

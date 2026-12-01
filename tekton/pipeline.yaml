@@ -49,6 +49,9 @@ spec:
       params:
         - name: path
           value: "service"
+        # lint only: the app's requirements don't install in the linter image
+        - name: requirements_file
+          value: ""
         - name: args
           value: ["--count", "--max-complexity=10", "--max-line-length=127", "--statistics"]
       runAfter:
